@@ -284,17 +284,51 @@ components:
         - deadletterTransactions
         - page
     DeadletterTransactionWithActions:
-      allOf:
-        - $ref: '#/components/schemas/DeadletterTransaction'
-        - type: object
-          properties:
-            actions:
-              type: array
-              description: Actions taken on the deadletter transaction, sorted by timestamp
-              items:
-                $ref: '#/components/schemas/DeadletterTransactionAction'
-          required:
-            - actions
+      type: object
+      properties:
+        transactionId:
+          type: string
+        insertionDate:
+          type: string
+          format: date-time
+        paymentToken:
+          type: string
+        paymentMethodName:
+          type: string
+        pspId:
+          type: string
+        eCommerceStatus:
+          type: string
+        gatewayAuthorizationStatus:
+          type: string
+        nodoStatus:
+          type: string
+        paymentEndToEndId:
+          type: string
+        operationId:
+          type: string
+        deadletterTransactionDetails:
+          $ref: '../ecommerce-helpdesk-service/openapi.yaml#/components/schemas/DeadLetterEvent'
+        eCommerceDetails:
+          $ref: '../ecommerce-helpdesk-service/openapi.yaml#/components/schemas/TransactionResult'
+        nodoDetails:
+          $ref: '../nodo-technical-support/openapi.yaml#/components/schemas/PositionPaymentSnapshotDto'
+        npgDetails:
+          $ref: '../ecommerce-helpdesk-service/openapi.yaml#/components/schemas/SearchNpgOperationsResponse'
+        actions:
+          type: array
+          description: Actions taken on the deadletter transaction, sorted by timestamp
+          items:
+            $ref: '#/components/schemas/DeadletterTransactionAction'
+      required:
+          - transactionId
+          - insertionDate
+          - paymentToken
+          - paymentMethodName
+          - pspId
+          - eCommerceStatus
+          - deadletterTransactionDetails
+          - actions
     DeadletterTransactionAction:
       type: object
       properties:

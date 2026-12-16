@@ -171,6 +171,37 @@ listOf(
           "enumPropertyNaming" to "MACRO_CASE",
         ) + if (name.startsWith("watchdog-transactions")) mapOf("useTags" to "true") else emptyMap()
       )
+      if (name == "watchdog-v2") {
+        val helpdesk = "it.pagopa.generated.ecommerce.helpdesk.model"
+        val nodo = "it.pagopa.generated.nodo.support.model"
+        schemaMappings.set(
+          mapOf(
+            "DeadLetterEvent" to "$helpdesk.DeadLetterEventDto",
+            "DeadLetterTransactionInfo" to "$helpdesk.DeadLetterTransactionInfoDto",
+            "DeadLetterTransactionInfo_details" to "$helpdesk.DeadLetterTransactionInfoDetailsDto",
+            "NpgTransactionInfoDetailsData" to "$helpdesk.NpgTransactionInfoDetailsDataDto",
+            "RedirectTransactionInfoDetailsData" to
+              "$helpdesk.RedirectTransactionInfoDetailsDataDto",
+            "TransactionStatus" to "$helpdesk.TransactionStatusDto",
+            "TransactionResult" to "$helpdesk.TransactionResultDto",
+            "UserInfo" to "$helpdesk.UserInfoDto",
+            "TransactionInfo" to "$helpdesk.TransactionInfoDto",
+            "EventInfo" to "$helpdesk.EventInfoDto",
+            "ErrorDetails" to "$helpdesk.ErrorDetailsDto",
+            "PaymentInfo" to "$helpdesk.PaymentInfoDto",
+            "PaymentDetailInfo" to "$helpdesk.PaymentDetailInfoDto",
+            "PspInfo" to "$helpdesk.PspInfoDto",
+            "Product" to "$helpdesk.ProductDto",
+            "SearchNpgOperationsResponse" to "$helpdesk.SearchNpgOperationsResponseDto",
+            "Operation" to "$helpdesk.OperationDto",
+            "Operation_additionalData" to "$helpdesk.OperationAdditionalDataDto",
+            "OperationResult" to "$helpdesk.OperationResultDto",
+            "OperationType" to "$helpdesk.OperationTypeDto",
+            "PaymentMethod" to "$helpdesk.PaymentMethodDto",
+            "PositionPaymentSnapshotDto" to "$nodo.PositionPaymentSnapshotDtoDto",
+          )
+        )
+      }
     }
   }
 

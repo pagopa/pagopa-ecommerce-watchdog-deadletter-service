@@ -861,16 +861,16 @@ class DeadletterTransactionsService(
                 tx.paymentMethodName,
                 tx.pspId,
                 tx.geteCommerceStatus(),
-                tx.deadletterTransactionDetails,
+                tx.deadletterTransactionDetails as DeadLetterEventDto,
                 actions,
             )
             .gatewayAuthorizationStatus(tx.gatewayAuthorizationStatus)
             .nodoStatus(tx.nodoStatus)
             .paymentEndToEndId(tx.paymentEndToEndId)
             .operationId(tx.operationId)
-            .eCommerceDetails(tx.geteCommerceDetails())
-            .nodoDetails(tx.nodoDetails)
-            .npgDetails(tx.npgDetails)
+            .eCommerceDetails(tx.geteCommerceDetails() as TransactionResultDto?)
+            .nodoDetails(tx.nodoDetails as PositionPaymentSnapshotDtoDto?)
+            .npgDetails(tx.npgDetails as SearchNpgOperationsResponseDto?)
 
     fun updateNote(noteId: String, noteText: String, userId: String): Mono<Long> {
         /*
