@@ -195,7 +195,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemJson'
         '401':
-          description: Unauthorized. Missing or invalid api key.
+          description: Unauthorized. The x-api-key header is missing or invalid.
         '500':
           description: Internal server error.
           content:
