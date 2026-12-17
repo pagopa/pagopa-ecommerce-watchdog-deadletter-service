@@ -2,6 +2,7 @@ package it.pagopa.ecommerce.watchdog.deadletter.config
 
 import it.pagopa.ecommerce.watchdog.deadletter.config.jwt.JwtAuthenticationConverter
 import it.pagopa.ecommerce.watchdog.deadletter.controllers.v2.WatchdogDeadletterV2Controller
+import it.pagopa.ecommerce.watchdog.deadletter.exception.InvalidDateRangeException
 import it.pagopa.ecommerce.watchdog.deadletter.services.AuthService
 import it.pagopa.ecommerce.watchdog.deadletter.services.DeadletterTransactionsService
 import it.pagopa.generated.ecommerce.watchdog.deadletter.v2.model.DeadletterTransactionsWithActionsResponseDto
@@ -108,6 +109,32 @@ class InternalApiSecurityTest {
             .isBadRequest
         verify(deadletterTransactionsService, never())
             .getDeadletterTransactionsWithActionsByDateRange(any(), any(), any(), any())
+    }
+
+    @Test
+    fun `internal api should return 400 with the detail when the date range is invalid`() {
+        given(
+                deadletterTransactionsService.getDeadletterTransactionsWithActionsByDateRange(
+                    any(),
+                    any(),
+                    any(),
+                    any(),
+                )
+            )
+            .willReturn(
+                Mono.error(InvalidDateRangeException("time range must not exceed [7] days"))
+            )
+
+        webClient
+            .get()
+            .uri(listUri("/v2/internal"))
+            .header(API_KEY_HEADER, "test-internal-api-key")
+            .exchange()
+            .expectStatus()
+            .isBadRequest
+            .expectBody()
+            .jsonPath("$.detail")
+            .isEqualTo("time range must not exceed [7] days")
     }
 
     @Test

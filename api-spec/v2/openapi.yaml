@@ -163,7 +163,7 @@ paths:
             type: string
             format: date
             example: '2025-08-19'
-          description: Filter transactions by a ending date (format YYYY-MM-DD)
+          description: Filter transactions by a ending date (format YYYY-MM-DD). The range between fromDate and toDate cannot exceed 7 days
         - name: pageNumber
           in: query
           required: true
@@ -189,7 +189,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/DeadletterTransactionsWithActionsResponse'
         '400':
-          description: Invalid request or query parameters
+          description: Invalid request or query parameters (e.g. a date range longer than 7 days)
           content:
             application/json:
               schema:

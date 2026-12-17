@@ -8,6 +8,7 @@ import it.pagopa.ecommerce.watchdog.deadletter.documents.ActionType
 import it.pagopa.ecommerce.watchdog.deadletter.documents.CalendarStats
 import it.pagopa.ecommerce.watchdog.deadletter.documents.Note
 import it.pagopa.ecommerce.watchdog.deadletter.exception.InvalidActionValue
+import it.pagopa.ecommerce.watchdog.deadletter.exception.InvalidDateRangeException
 import it.pagopa.ecommerce.watchdog.deadletter.exception.InvalidNoteId
 import it.pagopa.ecommerce.watchdog.deadletter.exception.InvalidTransactionId
 import it.pagopa.ecommerce.watchdog.deadletter.exception.NotesLimitException
@@ -35,6 +36,7 @@ import it.pagopa.generated.ecommerce.watchdog.deadletter.v2.model.DeadletterTran
 import it.pagopa.generated.ecommerce.watchdog.deadletter.v2.model.DeadletterTransactionDto
 import it.pagopa.generated.ecommerce.watchdog.deadletter.v2.model.ListDeadletterTransactions200ResponseDto as ListDeadletterTransactions200ResponseDtoV2
 import it.pagopa.generated.nodo.support.model.PositionPaymentSnapshotDtoDto
+import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
@@ -48,6 +50,8 @@ import org.junit.jupiter.api.Test
 import org.mockito.Mockito
 import org.mockito.kotlin.*
 import org.mockito.kotlin.argumentCaptor
+import org.springframework.http.HttpHeaders
+import org.springframework.web.reactive.function.client.WebClientResponseException
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 import reactor.test.StepVerifier
@@ -1528,6 +1532,71 @@ class DeadletterTransactionServiceTest {
 
         verify(deadletterTransactionActionRepository, never()).findAllByTransactionIdIn(any())
     }
+
+    @Test
+    fun `getDeadletterTransactionsWithActionsByDateRange should return an empty list when helpdesk finds no results`() {
+        whenever(
+                ecommerceHelpdeskServiceV1.getDeadletterTransactionsByDateRange(
+                    any(),
+                    any(),
+                    any(),
+                    any(),
+                )
+            )
+            .thenReturn(Mono.error(helpdeskError(404)))
+        whenever(deadletterTransactionActionRepository.findAllByTransactionIdIn(any()))
+            .thenReturn(Flux.empty())
+
+        StepVerifier.create(
+                deadletterTransactionsService.getDeadletterTransactionsWithActionsByDateRange(
+                    LocalDate.now(),
+                    LocalDate.now(),
+                    0,
+                    10,
+                )
+            )
+            .assertNext { response ->
+                assertEquals(0, response.deadletterTransactions.size)
+                assertEquals(0, response.page.total)
+            }
+            .verifyComplete()
+    }
+
+    @Test
+    fun `getDeadletterTransactionsWithActionsByDateRange should map an invalid range to InvalidDateRangeException`() {
+        val detail = "Invalid time range: time range must not exceed [7] days"
+        whenever(
+                ecommerceHelpdeskServiceV1.getDeadletterTransactionsByDateRange(
+                    any(),
+                    any(),
+                    any(),
+                    any(),
+                )
+            )
+            .thenReturn(Mono.error(helpdeskError(400, """{"detail":"$detail"}""")))
+
+        StepVerifier.create(
+                deadletterTransactionsService.getDeadletterTransactionsWithActionsByDateRange(
+                    LocalDate.now(),
+                    LocalDate.now().plusDays(10),
+                    0,
+                    10,
+                )
+            )
+            .expectErrorMatches { it is InvalidDateRangeException && it.message == detail }
+            .verify()
+
+        verify(deadletterTransactionActionRepository, never()).findAllByTransactionIdIn(any())
+    }
+
+    private fun helpdeskError(status: Int, body: String = "") =
+        WebClientResponseException.create(
+            status,
+            "helpdesk error",
+            HttpHeaders().apply { add(HttpHeaders.CONTENT_TYPE, "application/json") },
+            body.toByteArray(),
+            StandardCharsets.UTF_8,
+        )
 
     @Test
     fun `getDeadletterTransactionsByDateRange should return empty response on client error`() {

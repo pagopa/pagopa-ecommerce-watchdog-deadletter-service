@@ -1,5 +1,6 @@
 package it.pagopa.ecommerce.watchdog.deadletter.services
 
+import com.fasterxml.jackson.databind.ObjectMapper
 import it.pagopa.ecommerce.watchdog.deadletter.clients.EcommerceHelpdeskServiceClient
 import it.pagopa.ecommerce.watchdog.deadletter.clients.NodoTechnicalSupportClient
 import it.pagopa.ecommerce.watchdog.deadletter.config.ActionTypeConfig
@@ -8,6 +9,7 @@ import it.pagopa.ecommerce.watchdog.deadletter.documents.ActionType
 import it.pagopa.ecommerce.watchdog.deadletter.documents.CalendarStats
 import it.pagopa.ecommerce.watchdog.deadletter.documents.Note
 import it.pagopa.ecommerce.watchdog.deadletter.exception.InvalidActionValue
+import it.pagopa.ecommerce.watchdog.deadletter.exception.InvalidDateRangeException
 import it.pagopa.ecommerce.watchdog.deadletter.exception.InvalidNoteId
 import it.pagopa.ecommerce.watchdog.deadletter.exception.InvalidTransactionId
 import it.pagopa.ecommerce.watchdog.deadletter.exception.NotesLimitException
@@ -48,6 +50,7 @@ import org.springframework.beans.factory.annotation.Value
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.dao.OptimisticLockingFailureException
 import org.springframework.stereotype.Service
+import org.springframework.web.reactive.function.client.WebClientResponseException
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 import reactor.kotlin.core.publisher.switchIfEmpty
@@ -72,6 +75,7 @@ class DeadletterTransactionsService(
 ) {
 
     private val logger = LoggerFactory.getLogger(javaClass)
+    private val objectMapper = ObjectMapper()
 
     fun getDeadletterTransactions(
         date: LocalDate,
@@ -235,7 +239,9 @@ class DeadletterTransactionsService(
 
     /**
      * @param emptyOnHelpdeskError when true an error retrieving the deadletter transactions list
-     *   from helpdesk is logged and an empty page is returned, otherwise the error is propagated
+     *   from helpdesk is logged and an empty page is returned. When false, no results (404) still
+     *   gives an empty page, an invalid range (400) gives [InvalidDateRangeException] and any other
+     *   error is propagated
      */
     private fun fetchDeadletterTransactionsByDateRange(
         fromDate: LocalDate,
@@ -254,7 +260,15 @@ class DeadletterTransactionsService(
                     error.message,
                     error,
                 )
-                if (emptyOnHelpdeskError) Mono.empty() else Mono.error(error)
+                when {
+                    emptyOnHelpdeskError -> Mono.empty()
+                    // helpdesk answers 404 when no deadletter event is found in the range
+                    error is WebClientResponseException.NotFound -> Mono.empty()
+                    // helpdesk answers 400 for an invalid range (e.g. longer than 7 days)
+                    error is WebClientResponseException.BadRequest ->
+                        Mono.error(InvalidDateRangeException(helpdeskErrorDetail(error)))
+                    else -> Mono.error(error)
+                }
             }
             .flatMap { response ->
                 val deadLetterEvents = response.deadLetterEvents
@@ -371,6 +385,11 @@ class DeadletterTransactionsService(
                 ex
             }
     }
+
+    private fun helpdeskErrorDetail(e: WebClientResponseException): String =
+        runCatching { objectMapper.readTree(e.responseBodyAsString).path("detail").asText("") }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: "Invalid date range"
 
     private fun buildDeadletterTransactionDto(
         deadLetterEvent: DeadLetterEventDto,
@@ -811,8 +830,9 @@ class DeadletterTransactionsService(
 
     /**
      * Retrieves the deadletter transactions of the given date range, each one enriched with the
-     * actions taken on it. Unlike [getDeadletterTransactionsByDateRange], an error retrieving the
-     * list from helpdesk is propagated, so that callers can tell it apart from an empty result.
+     * actions taken on it. Unlike [getDeadletterTransactionsByDateRange], helpdesk errors are not
+     * hidden: no results (404) gives an empty list, an invalid range (400) gives
+     * [InvalidDateRangeException], any other error is propagated.
      */
     fun getDeadletterTransactionsWithActionsByDateRange(
         fromDate: LocalDate,
