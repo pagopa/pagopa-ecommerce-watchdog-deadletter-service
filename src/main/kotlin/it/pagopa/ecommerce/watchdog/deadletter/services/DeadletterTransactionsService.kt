@@ -253,22 +253,7 @@ class DeadletterTransactionsService(
         return ecommerceHelpdeskServiceV1
             .getDeadletterTransactionsByDateRange(fromDate, toDate, pageSize, pageNumber)
             .onErrorResume { error ->
-                logger.error(
-                    "Error retrieving deadletter transactions for range date [{},{}]: [{}]",
-                    fromDate,
-                    toDate,
-                    error.message,
-                    error,
-                )
-                when {
-                    emptyOnHelpdeskError -> Mono.empty()
-                    // helpdesk answers 404 when no deadletter event is found in the range
-                    error is WebClientResponseException.NotFound -> Mono.empty()
-                    // helpdesk answers 400 for an invalid range (e.g. longer than 7 days)
-                    error is WebClientResponseException.BadRequest ->
-                        Mono.error(InvalidDateRangeException(helpdeskErrorDetail(error)))
-                    else -> Mono.error(error)
-                }
+                handleHelpdeskListError(error, fromDate, toDate, emptyOnHelpdeskError)
             }
             .flatMap { response ->
                 val deadLetterEvents = response.deadLetterEvents
@@ -390,6 +375,30 @@ class DeadletterTransactionsService(
         runCatching { objectMapper.readTree(e.responseBodyAsString).path("detail").asText("") }
             .getOrNull()
             ?.takeIf { it.isNotBlank() } ?: "Invalid date range"
+
+    private fun <T> handleHelpdeskListError(
+        error: Throwable,
+        fromDate: LocalDate,
+        toDate: LocalDate,
+        emptyOnHelpdeskError: Boolean,
+    ): Mono<T> {
+        logger.error(
+            "Error retrieving deadletter transactions for range date [{},{}]: [{}]",
+            fromDate,
+            toDate,
+            error.message,
+            error,
+        )
+        return when {
+            emptyOnHelpdeskError -> Mono.empty()
+            // helpdesk answers 404 when no deadletter event is found in the range
+            error is WebClientResponseException.NotFound -> Mono.empty()
+            // helpdesk answers 400 for an invalid range (e.g. longer than 7 days)
+            error is WebClientResponseException.BadRequest ->
+                Mono.error(InvalidDateRangeException(helpdeskErrorDetail(error)))
+            else -> Mono.error(error)
+        }
+    }
 
     private fun buildDeadletterTransactionDto(
         deadLetterEvent: DeadLetterEventDto,
@@ -849,6 +858,11 @@ class DeadletterTransactionsService(
             )
             .flatMap { response ->
                 val transactionIds = response.deadletterTransactions.map { tx -> tx.transactionId }
+                if (transactionIds.isEmpty()) {
+                    return@flatMap Mono.just(
+                        DeadletterTransactionsWithActionsResponseDto(ArrayList(), response.page)
+                    )
+                }
                 listActionsForDeadletterTransactions(
                         DeadletterTransactionActionsRequestDto(transactionIds)
                     )

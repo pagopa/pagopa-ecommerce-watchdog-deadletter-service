@@ -1544,8 +1544,6 @@ class DeadletterTransactionServiceTest {
                 )
             )
             .thenReturn(Mono.error(helpdeskError(404)))
-        whenever(deadletterTransactionActionRepository.findAllByTransactionIdIn(any()))
-            .thenReturn(Flux.empty())
 
         StepVerifier.create(
                 deadletterTransactionsService.getDeadletterTransactionsWithActionsByDateRange(
@@ -1560,6 +1558,8 @@ class DeadletterTransactionServiceTest {
                 assertEquals(0, response.page.total)
             }
             .verifyComplete()
+
+        verify(deadletterTransactionActionRepository, never()).findAllByTransactionIdIn(any())
     }
 
     @Test
