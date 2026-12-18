@@ -8,6 +8,7 @@ import it.pagopa.ecommerce.watchdog.deadletter.documents.ActionType
 import it.pagopa.ecommerce.watchdog.deadletter.documents.CalendarStats
 import it.pagopa.ecommerce.watchdog.deadletter.documents.Note
 import it.pagopa.ecommerce.watchdog.deadletter.exception.InvalidActionValue
+import it.pagopa.ecommerce.watchdog.deadletter.exception.InvalidDateRangeException
 import it.pagopa.ecommerce.watchdog.deadletter.exception.InvalidNoteId
 import it.pagopa.ecommerce.watchdog.deadletter.exception.InvalidTransactionId
 import it.pagopa.ecommerce.watchdog.deadletter.exception.NotesLimitException
@@ -35,6 +36,7 @@ import it.pagopa.generated.ecommerce.watchdog.deadletter.v2.model.DeadletterTran
 import it.pagopa.generated.ecommerce.watchdog.deadletter.v2.model.DeadletterTransactionDto
 import it.pagopa.generated.ecommerce.watchdog.deadletter.v2.model.ListDeadletterTransactions200ResponseDto as ListDeadletterTransactions200ResponseDtoV2
 import it.pagopa.generated.nodo.support.model.PositionPaymentSnapshotDtoDto
+import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
@@ -48,6 +50,8 @@ import org.junit.jupiter.api.Test
 import org.mockito.Mockito
 import org.mockito.kotlin.*
 import org.mockito.kotlin.argumentCaptor
+import org.springframework.http.HttpHeaders
+import org.springframework.web.reactive.function.client.WebClientResponseException
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 import reactor.test.StepVerifier
@@ -1418,6 +1422,181 @@ class DeadletterTransactionServiceTest {
         verify(ecommerceHelpdeskServiceV1).searchTransactions("transactionIdV2")
         verify(ecommerceHelpdeskServiceV1).searchNpgOperations("transactionIdV2")
     }
+
+    @Test
+    fun `getDeadletterTransactionsWithActionsByDateRange should return transactions enriched with their actions`() {
+        val fromDate = LocalDate.parse("2025-01-01")
+        val toDate = LocalDate.parse("2025-01-02")
+
+        fun deadLetterEvent(id: String) =
+            DeadLetterEventDto().apply {
+                transactionInfo =
+                    DeadLetterTransactionInfoDto().apply {
+                        transactionId = id
+                        paymentGateway = "NPG"
+                    }
+            }
+
+        whenever(
+                ecommerceHelpdeskServiceV1.getDeadletterTransactionsByDateRange(
+                    any(),
+                    any(),
+                    any(),
+                    any(),
+                )
+            )
+            .thenReturn(
+                Mono.just(
+                    SearchDeadLetterEventResponseDto().apply {
+                        deadLetterEvents = listOf(deadLetterEvent("tx1"), deadLetterEvent("tx2"))
+                        page =
+                            PageInfoDto().apply {
+                                current = 0
+                                total = 1
+                                results = 2
+                            }
+                    }
+                )
+            )
+        whenever(ecommerceHelpdeskServiceV1.searchTransactions(any()))
+            .thenReturn(
+                Mono.just(
+                    SearchTransactionResponseDto().apply {
+                        transactions = mutableListOf(TransactionResultDto())
+                    }
+                )
+            )
+        whenever(ecommerceHelpdeskServiceV1.searchNpgOperations(any()))
+            .thenReturn(
+                Mono.just(
+                    it.pagopa.generated.ecommerce.helpdesk.model.SearchNpgOperationsResponseDto()
+                )
+            )
+        val action =
+            Action(
+                UUID.randomUUID().toString(),
+                "tx1",
+                "userIdTest",
+                ActionType("test", ActionType.Type.NOT_FINAL),
+                Instant.now(),
+            )
+        whenever(deadletterTransactionActionRepository.findAllByTransactionIdIn(any()))
+            .thenReturn(Flux.just(action))
+
+        StepVerifier.create(
+                deadletterTransactionsService.getDeadletterTransactionsWithActionsByDateRange(
+                    fromDate,
+                    toDate,
+                    0,
+                    10,
+                )
+            )
+            .expectNextMatches { response ->
+                response.page.results == 2 &&
+                    response.deadletterTransactions.map { it.transactionId } ==
+                        listOf("tx1", "tx2") &&
+                    response.deadletterTransactions[0].actions.map { it.id } == listOf(action.id) &&
+                    response.deadletterTransactions[1].actions.isEmpty() &&
+                    // kotlin EmptyList cannot be serialized in native image
+                    response.deadletterTransactions[1].actions is java.util.ArrayList<*>
+            }
+            .verifyComplete()
+
+        val idsCaptor = argumentCaptor<List<String>>()
+        verify(deadletterTransactionActionRepository).findAllByTransactionIdIn(idsCaptor.capture())
+        assertEquals(listOf("tx1", "tx2"), idsCaptor.firstValue.sorted())
+    }
+
+    @Test
+    fun `getDeadletterTransactionsWithActionsByDateRange should propagate helpdesk errors`() {
+        whenever(
+                ecommerceHelpdeskServiceV1.getDeadletterTransactionsByDateRange(
+                    any(),
+                    any(),
+                    any(),
+                    any(),
+                )
+            )
+            .thenReturn(Mono.error(RuntimeException("helpdesk unavailable")))
+
+        StepVerifier.create(
+                deadletterTransactionsService.getDeadletterTransactionsWithActionsByDateRange(
+                    LocalDate.now(),
+                    LocalDate.now(),
+                    0,
+                    10,
+                )
+            )
+            .expectErrorMatches { it is RuntimeException && it.message == "helpdesk unavailable" }
+            .verify()
+
+        verify(deadletterTransactionActionRepository, never()).findAllByTransactionIdIn(any())
+    }
+
+    @Test
+    fun `getDeadletterTransactionsWithActionsByDateRange should return an empty list when helpdesk finds no results`() {
+        whenever(
+                ecommerceHelpdeskServiceV1.getDeadletterTransactionsByDateRange(
+                    any(),
+                    any(),
+                    any(),
+                    any(),
+                )
+            )
+            .thenReturn(Mono.error(helpdeskError(404)))
+
+        StepVerifier.create(
+                deadletterTransactionsService.getDeadletterTransactionsWithActionsByDateRange(
+                    LocalDate.now(),
+                    LocalDate.now(),
+                    0,
+                    10,
+                )
+            )
+            .assertNext { response ->
+                assertEquals(0, response.deadletterTransactions.size)
+                assertEquals(0, response.page.total)
+            }
+            .verifyComplete()
+
+        verify(deadletterTransactionActionRepository, never()).findAllByTransactionIdIn(any())
+    }
+
+    @Test
+    fun `getDeadletterTransactionsWithActionsByDateRange should map an invalid range to InvalidDateRangeException`() {
+        val detail = "Invalid time range: time range must not exceed [7] days"
+        whenever(
+                ecommerceHelpdeskServiceV1.getDeadletterTransactionsByDateRange(
+                    any(),
+                    any(),
+                    any(),
+                    any(),
+                )
+            )
+            .thenReturn(Mono.error(helpdeskError(400, """{"detail":"$detail"}""")))
+
+        StepVerifier.create(
+                deadletterTransactionsService.getDeadletterTransactionsWithActionsByDateRange(
+                    LocalDate.now(),
+                    LocalDate.now().plusDays(10),
+                    0,
+                    10,
+                )
+            )
+            .expectErrorMatches { it is InvalidDateRangeException && it.message == detail }
+            .verify()
+
+        verify(deadletterTransactionActionRepository, never()).findAllByTransactionIdIn(any())
+    }
+
+    private fun helpdeskError(status: Int, body: String = "") =
+        WebClientResponseException.create(
+            status,
+            "helpdesk error",
+            HttpHeaders().apply { add(HttpHeaders.CONTENT_TYPE, "application/json") },
+            body.toByteArray(),
+            StandardCharsets.UTF_8,
+        )
 
     @Test
     fun `getDeadletterTransactionsByDateRange should return empty response on client error`() {

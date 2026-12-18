@@ -1,5 +1,6 @@
 package it.pagopa.ecommerce.watchdog.deadletter.services
 
+import com.fasterxml.jackson.databind.ObjectMapper
 import it.pagopa.ecommerce.watchdog.deadletter.clients.EcommerceHelpdeskServiceClient
 import it.pagopa.ecommerce.watchdog.deadletter.clients.NodoTechnicalSupportClient
 import it.pagopa.ecommerce.watchdog.deadletter.config.ActionTypeConfig
@@ -8,6 +9,7 @@ import it.pagopa.ecommerce.watchdog.deadletter.documents.ActionType
 import it.pagopa.ecommerce.watchdog.deadletter.documents.CalendarStats
 import it.pagopa.ecommerce.watchdog.deadletter.documents.Note
 import it.pagopa.ecommerce.watchdog.deadletter.exception.InvalidActionValue
+import it.pagopa.ecommerce.watchdog.deadletter.exception.InvalidDateRangeException
 import it.pagopa.ecommerce.watchdog.deadletter.exception.InvalidNoteId
 import it.pagopa.ecommerce.watchdog.deadletter.exception.InvalidTransactionId
 import it.pagopa.ecommerce.watchdog.deadletter.exception.NotesLimitException
@@ -28,6 +30,8 @@ import it.pagopa.generated.ecommerce.watchdog.deadletter.v2.model.ActionTypeDto
 import it.pagopa.generated.ecommerce.watchdog.deadletter.v2.model.DeadletterTransactionActionDto
 import it.pagopa.generated.ecommerce.watchdog.deadletter.v2.model.DeadletterTransactionActionsRequestDto
 import it.pagopa.generated.ecommerce.watchdog.deadletter.v2.model.DeadletterTransactionDto as DeadletterTransactionDtoV2
+import it.pagopa.generated.ecommerce.watchdog.deadletter.v2.model.DeadletterTransactionWithActionsDto
+import it.pagopa.generated.ecommerce.watchdog.deadletter.v2.model.DeadletterTransactionsWithActionsResponseDto
 import it.pagopa.generated.ecommerce.watchdog.deadletter.v2.model.ListDeadletterTransactions200ResponseDto as ListDeadletterTransactions200ResponseDtoV2
 import it.pagopa.generated.ecommerce.watchdog.deadletter.v2.model.PageInfoDto as PageInfoDtoV2
 import it.pagopa.generated.nodo.support.model.PositionPaymentSnapshotDtoDto
@@ -46,6 +50,7 @@ import org.springframework.beans.factory.annotation.Value
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.dao.OptimisticLockingFailureException
 import org.springframework.stereotype.Service
+import org.springframework.web.reactive.function.client.WebClientResponseException
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 import reactor.kotlin.core.publisher.switchIfEmpty
@@ -70,6 +75,7 @@ class DeadletterTransactionsService(
 ) {
 
     private val logger = LoggerFactory.getLogger(javaClass)
+    private val objectMapper = ObjectMapper()
 
     fun getDeadletterTransactions(
         date: LocalDate,
@@ -222,18 +228,32 @@ class DeadletterTransactionsService(
         toDate: LocalDate,
         pageNumber: Int,
         pageSize: Int,
+    ): Mono<ListDeadletterTransactions200ResponseDtoV2> =
+        fetchDeadletterTransactionsByDateRange(
+            fromDate,
+            toDate,
+            pageNumber,
+            pageSize,
+            emptyOnHelpdeskError = true,
+        )
+
+    /**
+     * @param emptyOnHelpdeskError when true an error retrieving the deadletter transactions list
+     *   from helpdesk is logged and an empty page is returned. When false, no results (404) still
+     *   gives an empty page, an invalid range (400) gives [InvalidDateRangeException] and any other
+     *   error is propagated
+     */
+    private fun fetchDeadletterTransactionsByDateRange(
+        fromDate: LocalDate,
+        toDate: LocalDate,
+        pageNumber: Int,
+        pageSize: Int,
+        emptyOnHelpdeskError: Boolean,
     ): Mono<ListDeadletterTransactions200ResponseDtoV2> {
         return ecommerceHelpdeskServiceV1
             .getDeadletterTransactionsByDateRange(fromDate, toDate, pageSize, pageNumber)
             .onErrorResume { error ->
-                logger.error(
-                    "Error retrieving deadletter transactions for range date [{},{}]: [{}]",
-                    fromDate,
-                    toDate,
-                    error.message,
-                    error,
-                )
-                Mono.empty()
+                handleHelpdeskListError(error, fromDate, toDate, emptyOnHelpdeskError)
             }
             .flatMap { response ->
                 val deadLetterEvents = response.deadLetterEvents
@@ -349,6 +369,35 @@ class DeadletterTransactionsService(
                 )
                 ex
             }
+    }
+
+    private fun helpdeskErrorDetail(e: WebClientResponseException): String =
+        runCatching { objectMapper.readTree(e.responseBodyAsString).path("detail").asText("") }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: "Invalid date range"
+
+    private fun <T> handleHelpdeskListError(
+        error: Throwable,
+        fromDate: LocalDate,
+        toDate: LocalDate,
+        emptyOnHelpdeskError: Boolean,
+    ): Mono<T> {
+        logger.error(
+            "Error retrieving deadletter transactions for range date [{},{}]: [{}]",
+            fromDate,
+            toDate,
+            error.message,
+            error,
+        )
+        return when {
+            emptyOnHelpdeskError -> Mono.empty()
+            // helpdesk answers 404 when no deadletter event is found in the range
+            error is WebClientResponseException.NotFound -> Mono.empty()
+            // helpdesk answers 400 for an invalid range (e.g. longer than 7 days)
+            error is WebClientResponseException.BadRequest ->
+                Mono.error(InvalidDateRangeException(helpdeskErrorDetail(error)))
+            else -> Mono.error(error)
+        }
     }
 
     private fun buildDeadletterTransactionDto(
@@ -787,6 +836,75 @@ class DeadletterTransactionsService(
                 }
             }
     }
+
+    /**
+     * Retrieves the deadletter transactions of the given date range, each one enriched with the
+     * actions taken on it. Unlike [getDeadletterTransactionsByDateRange], helpdesk errors are not
+     * hidden: no results (404) gives an empty list, an invalid range (400) gives
+     * [InvalidDateRangeException], any other error is propagated.
+     */
+    fun getDeadletterTransactionsWithActionsByDateRange(
+        fromDate: LocalDate,
+        toDate: LocalDate,
+        pageNumber: Int,
+        pageSize: Int,
+    ): Mono<DeadletterTransactionsWithActionsResponseDto> =
+        fetchDeadletterTransactionsByDateRange(
+                fromDate,
+                toDate,
+                pageNumber,
+                pageSize,
+                emptyOnHelpdeskError = false,
+            )
+            .flatMap { response ->
+                val transactionIds = response.deadletterTransactions.map { tx -> tx.transactionId }
+                if (transactionIds.isEmpty()) {
+                    return@flatMap Mono.just(
+                        DeadletterTransactionsWithActionsResponseDto(ArrayList(), response.page)
+                    )
+                }
+                listActionsForDeadletterTransactions(
+                        DeadletterTransactionActionsRequestDto(transactionIds)
+                    )
+                    .collectList()
+                    .map { actionsLists ->
+                        val actionsByTransactionId =
+                            actionsLists.flatten().groupBy { action -> action.transactionId }
+                        DeadletterTransactionsWithActionsResponseDto(
+                            response.deadletterTransactions.map { tx ->
+                                toTransactionWithActions(
+                                    tx,
+                                    // ArrayList instead of emptyList(): Jackson cannot
+                                    // introspect kotlin.collections.EmptyList in native image
+                                    actionsByTransactionId[tx.transactionId] ?: ArrayList(),
+                                )
+                            },
+                            response.page,
+                        )
+                    }
+            }
+
+    private fun toTransactionWithActions(
+        tx: DeadletterTransactionDtoV2,
+        actions: List<DeadletterTransactionActionDto>,
+    ): DeadletterTransactionWithActionsDto =
+        DeadletterTransactionWithActionsDto(
+                tx.transactionId,
+                tx.insertionDate,
+                tx.paymentToken,
+                tx.paymentMethodName,
+                tx.pspId,
+                tx.geteCommerceStatus(),
+                tx.deadletterTransactionDetails as DeadLetterEventDto,
+                actions,
+            )
+            .gatewayAuthorizationStatus(tx.gatewayAuthorizationStatus)
+            .nodoStatus(tx.nodoStatus)
+            .paymentEndToEndId(tx.paymentEndToEndId)
+            .operationId(tx.operationId)
+            .eCommerceDetails(tx.geteCommerceDetails() as TransactionResultDto?)
+            .nodoDetails(tx.nodoDetails as PositionPaymentSnapshotDtoDto?)
+            .npgDetails(tx.npgDetails as SearchNpgOperationsResponseDto?)
 
     fun updateNote(noteId: String, noteText: String, userId: String): Mono<Long> {
         /*
