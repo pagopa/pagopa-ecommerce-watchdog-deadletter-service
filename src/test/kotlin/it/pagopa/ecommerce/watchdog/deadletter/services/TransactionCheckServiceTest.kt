@@ -30,6 +30,9 @@ import java.time.OffsetDateTime
 import java.util.UUID
 import kotlin.test.assertEquals
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.NullSource
+import org.junit.jupiter.params.provider.ValueSource
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.mock
@@ -54,14 +57,19 @@ class TransactionCheckServiceTest {
     private val service =
         TransactionCheckService(helpdeskClient, nodoClient, commandsClient, totpService)
 
-    private fun transaction(paymentGateway: String = "NPG") =
+    private fun transaction(
+        paymentGateway: String = "NPG",
+        paymentMethodName: String = "CARDS",
+        paymentTypeCode: String? = "CP",
+    ) =
         TransactionResultDto()
             .userInfo(UserInfoDto().notificationEmail("mario.rossi@test.it"))
             .transactionInfo(
                 TransactionInfoDto()
                     .eventStatus(TransactionStatusDto.NOTIFIED_OK)
                     .paymentGateway(paymentGateway)
-                    .paymentMethodName("CARDS")
+                    .paymentMethodName(paymentMethodName)
+                    .paymentTypeCode(paymentTypeCode)
                     .grandTotal(12100)
                     .correlationId(correlationId)
                     .authorizationOperationId("fallback-op")
@@ -289,6 +297,23 @@ class TransactionCheckServiceTest {
         )
 
     @Test
+    fun `forced refund sends the NPG service name resolved from the payment type code`() {
+        givenTransaction(transaction(paymentMethodName = "SATISPAY", paymentTypeCode = "SATY"))
+        whenever(helpdeskClient.searchNpgOperations(transactionId))
+            .thenReturn(Mono.just(npgOperations))
+        whenever(totpService.verifyAndConsume("op", "123456", transactionId))
+            .thenReturn(Mono.empty())
+        whenever(commandsClient.refundOperation(any(), any()))
+            .thenReturn(Mono.just(RefundTransactionResponseDto()))
+
+        StepVerifier.create(forcedRefund()).expectNext(RefundOutcome.COMPLETED).verifyComplete()
+
+        val captor = argumentCaptor<RefundTransactionRequestDto>()
+        verify(commandsClient).refundOperation(captor.capture(), any())
+        assertEquals("SATISPAY_DIRECT", captor.firstValue.paymentMethodName)
+    }
+
+    @Test
     fun `forced refund sends the authorization operation data to the commands service`() {
         givenTransaction()
         whenever(helpdeskClient.searchNpgOperations(transactionId))
@@ -351,6 +376,33 @@ class TransactionCheckServiceTest {
                 assertEquals("PSP refused", it.message)
             }
             .verify()
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = ["UNKNOWN"])
+    fun `forced refund rejects a missing or unknown payment type code before calling NPG`(
+        paymentTypeCode: String?
+    ) {
+        givenTransaction(transaction(paymentTypeCode = paymentTypeCode))
+
+        StepVerifier.create(forcedRefund())
+            .expectError(TransactionNotRefundableException::class.java)
+            .verify()
+        verify(helpdeskClient, never()).searchNpgOperations(any())
+        verify(totpService, never()).verifyAndConsume(any(), any(), any())
+    }
+
+    @Test
+    fun `forced refund rejects a transaction with missing data without consuming the otp`() {
+        givenTransaction(transaction().also { it.transactionInfo.correlationId(null) })
+        whenever(helpdeskClient.searchNpgOperations(transactionId))
+            .thenReturn(Mono.just(npgOperations))
+
+        StepVerifier.create(forcedRefund())
+            .expectError(TransactionNotRefundableException::class.java)
+            .verify()
+        verify(totpService, never()).verifyAndConsume(any(), any(), any())
     }
 
     @Test

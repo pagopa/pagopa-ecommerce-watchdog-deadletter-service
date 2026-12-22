@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import it.pagopa.ecommerce.watchdog.deadletter.clients.EcommerceHelpdeskCommandsClient
 import it.pagopa.ecommerce.watchdog.deadletter.clients.EcommerceHelpdeskServiceClient
 import it.pagopa.ecommerce.watchdog.deadletter.clients.NodoTechnicalSupportClient
+import it.pagopa.ecommerce.watchdog.deadletter.domain.NpgPaymentMethod
 import it.pagopa.ecommerce.watchdog.deadletter.exception.InvalidTransactionId
 import it.pagopa.ecommerce.watchdog.deadletter.exception.RefundGatewayException
 import it.pagopa.ecommerce.watchdog.deadletter.exception.TransactionNotRefundableException
@@ -170,6 +171,14 @@ class TransactionCheckService(
                     "Forced refund is supported only for NPG transactions",
                 )
             }
+            // helpdesk-commands expects the NPG service name, resolved from the AFM type code
+            val npgPaymentMethod =
+                NpgPaymentMethod.fromTypeCode(info.paymentTypeCode)
+                    ?: return@flatMap rejectForcedRefund(
+                        transactionId,
+                        userId,
+                        "Forced refund not supported for payment type code '${info.paymentTypeCode}'",
+                    )
             fetchNpgDetails(transactionId, transaction, ACTION_REFUND_TRANSACTION).flatMap { npgOpt
                 ->
                 val operationId =
@@ -179,15 +188,10 @@ class TransactionCheckService(
                         ?.firstOrNull { it.operationType == OperationTypeDto.AUTHORIZATION }
                         ?.operationId ?: info.authorizationOperationId
                 // Optional fields of the helpdesk payload: check the source values, not the request
-                val paymentMethodName = info.paymentMethodName
                 val pspId = transaction.pspInfo.pspId
                 val correlationId = info.correlationId?.toString()
                 val amount = info.grandTotal
-                if (
-                    listOf(paymentMethodName, pspId, operationId, correlationId, amount).any {
-                        it == null
-                    }
-                ) {
+                if (listOf(pspId, operationId, correlationId, amount).any { it == null }) {
                     rejectForcedRefund(
                         transactionId,
                         userId,
@@ -197,7 +201,7 @@ class TransactionCheckService(
                     Mono.just(
                         RefundTransactionRequestDto()
                             .transactionId(transactionId)
-                            .paymentMethodName(paymentMethodName)
+                            .paymentMethodName(npgPaymentMethod.serviceName)
                             .pspId(pspId)
                             .operationId(operationId)
                             .correlationId(correlationId)
